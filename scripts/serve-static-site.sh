@@ -5,7 +5,7 @@ SILENTORB_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PORT="${SILENTORB_WEB_PORT:-8080}"
 
 if [[ ! -d "${SILENTORB_ROOT}/dist" ]]; then
-  echo "Build output not found. Run: bash scripts/build-static-site.sh" >&2
+  echo "Build output not found. Run: bun run web:build" >&2
   exit 1
 fi
 

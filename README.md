@@ -24,17 +24,17 @@ parent/
 From the workbench root:
 
 ```bash
-bash scripts/build-silentorb-web.sh   # → repos/silentorb-web/dist/
+bash scripts/build-silentorb-web.sh   # → ../silentorb-web/dist/ (alias of scripts/ci-local.sh silentorb-web)
 bash scripts/serve-silentorb-web.sh   # http://127.0.0.1:8080/
 ```
 
 VS Code tasks: **Silentorb Web: build** / **Silentorb Web: serve**.
 
-From this repo:
+From this repo (Docker required; uses the pinned image):
 
 ```bash
-bash scripts/build-static-site.sh
-bash scripts/serve-static-site.sh
+bun run web:build   # same as bash scripts/ci-build-static-site.sh
+bun run web:serve
 ```
 
 ### Legacy reference
@@ -43,12 +43,8 @@ A full copy of the pre-migration Handlebars generator lives in `_legacy-src/` (g
 
 ## CI / deploy
 
-GitHub Actions (`.github/workflows/deploy-static-site.yml`) builds the site in the repo Docker image, syncs `dist/` to S3, and invalidates CloudFront on pushes to `main` (and manual dispatch).
+GitHub Actions (`.github/workflows/deploy-static-site.yml`) calls Tome's reusable deploy workflow: it runs `scripts/ci-build-static-site.sh` in the Tome release image pinned by `Dockerfile` (`FROM ghcr.io/silentorb/tome:<x.y>`), syncs `dist/` to S3, and invalidates CloudFront on pushes to `main` (and manual dispatch). Dependabot bumps the pin.
 
-Simulate the CI build locally (requires Docker and `tome` + `imp-ts` checkouts):
-
-```bash
-TOME_ROOT=../tome bun run web:build:ci
-```
+The local build is the same script. To build against local Tome / Imp working trees instead of the published image, run `scripts/ci-local.sh silentorb-web` from silentorb-workbench (it builds the Tome image first and passes it as `TOME_IMAGE`).
 
 See [`docs/features/static-website-deploy.md`](docs/features/static-website-deploy.md) for AWS OIDC setup and troubleshooting.

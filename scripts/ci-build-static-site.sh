@@ -1,106 +1,22 @@
 #!/usr/bin/env bash
+# Build the static site in the pinned Tome release image, offline.
+# Same script in GitHub Actions and locally; only the image origin differs.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-SILENTORB_CI_IMAGE="${SILENTORB_CI_IMAGE:-silentorb-ci:local}"
-SILENTORB_CI_WORKSPACE="${SILENTORB_CI_WORKSPACE:-/workspaces/silentorb-web}"
-TOME_ROOT="${TOME_ROOT:-${ROOT}/tome}"
-TOME_CI_WORKSPACE="${TOME_CI_WORKSPACE:-/workspaces/tome}"
-# Tome workspaces include ../imp-ts/packages/*; Imp must sit next to tome inside the container.
-IMP_ROOT="${IMP_ROOT:-$(dirname "${TOME_ROOT}")/imp-ts}"
-IMP_CI_WORKSPACE="${IMP_CI_WORKSPACE:-/workspaces/imp-ts}"
 
 usage() {
   cat <<EOF
-Usage: ci-build-static-site.sh [--run-only | -h | --help]
+Usage: ci-build-static-site.sh [-h]
 
-Build the static site the same way GitHub Actions does.
-
-Requires tome at TOME_ROOT (default: ./tome) and imp-ts at IMP_ROOT
-(default: sibling of TOME_ROOT, ./imp-ts).
-
-  (default)   docker build + docker run
-  --run-only  docker run only (CI after build-push-action)
+Build dist/ in the Tome release image pinned by ./Dockerfile (FROM line),
+with --network none and content/ and public/ mounted read-only.
 
 Environment:
-  TOME_ROOT                Path to silentorb/tome checkout (default: \${ROOT}/tome)
-  IMP_ROOT                 Path to silentorb/imp-ts checkout (default: sibling of TOME_ROOT)
-  SILENTORB_CI_IMAGE       Docker image tag (default: silentorb-ci:local)
-  SILENTORB_CI_WORKSPACE   Mount path for silentorb-web inside container
-  TOME_WEB_BASE            Site base path for embedding (optional)
+  TOME_IMAGE     Use this image instead of the pin (e.g. a locally built
+                 ghcr.io/silentorb/tome:local; see silentorb-workbench scripts/ci-local.sh)
+  TOME_WEB_BASE  Site base path for embedding (optional)
 EOF
-}
-
-require_docker() {
-  if ! command -v docker >/dev/null 2>&1; then
-    echo "docker not found on PATH." >&2
-    exit 1
-  fi
-}
-
-require_tome() {
-  if [[ ! -d "${TOME_ROOT}/packages/tome-static-site" ]]; then
-    echo "tome repo not found at ${TOME_ROOT}" >&2
-    echo "Checkout silentorb/tome into ./tome or set TOME_ROOT." >&2
-    exit 1
-  fi
-}
-
-require_imp() {
-  if [[ ! -d "${IMP_ROOT}/packages/imp-core-types" ]]; then
-    echo "imp-ts repo not found at ${IMP_ROOT}" >&2
-    echo "Checkout silentorb/imp-ts into ./imp-ts or set IMP_ROOT (tome workspaces resolve ../imp-ts/packages/*)." >&2
-    exit 1
-  fi
-}
-
-build_image() {
-  echo "Building devcontainer image → ${SILENTORB_CI_IMAGE}"
-  docker build -f "${ROOT}/.devcontainer/Dockerfile" -t "${SILENTORB_CI_IMAGE}" "${ROOT}"
-}
-
-run_build() {
-  require_tome
-  require_imp
-
-  local web_base_args=()
-  local web_base="${TOME_WEB_BASE:-}"
-  if [[ -n "${web_base}" ]]; then
-    web_base_args=(--base "${web_base}")
-  fi
-
-  echo "Building static site in ${SILENTORB_CI_IMAGE}"
-  echo "  silentorb-web: ${ROOT} → ${SILENTORB_CI_WORKSPACE}"
-  echo "  tome:          ${TOME_ROOT} → ${TOME_CI_WORKSPACE}"
-  echo "  imp-ts:        ${IMP_ROOT} → ${IMP_CI_WORKSPACE}"
-
-  docker run --rm \
-    --user "$(id -u):$(id -g)" \
-    -v "${ROOT}:${SILENTORB_CI_WORKSPACE}:rw" \
-    -v "${TOME_ROOT}:${TOME_CI_WORKSPACE}:rw" \
-    -v "${IMP_ROOT}:${IMP_CI_WORKSPACE}:rw" \
-    -e "HOME=/tmp" \
-    -e "BUN_INSTALL=/usr/local/bun" \
-    -e "PATH=/usr/local/bun/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
-    -e "TOME_CONTENT_PATH=${SILENTORB_CI_WORKSPACE}/content" \
-    -e "TOME_DB_PATH=${SILENTORB_CI_WORKSPACE}/data/tome.sqlite" \
-    -e "TOME_WEB_PUBLIC_DIR=${SILENTORB_CI_WORKSPACE}/public" \
-    -e "TOME_WEB_BASE=${web_base}" \
-    -w "${TOME_CI_WORKSPACE}" \
-    "${SILENTORB_CI_IMAGE}" \
-    bash -c "
-      set -euo pipefail
-      (cd ${IMP_CI_WORKSPACE} && bun install --frozen-lockfile)
-      bun install --frozen-lockfile
-      bun run --filter tome-static-site test
-      bun run web:build -- \
-        --repo ${TOME_CI_WORKSPACE} \
-        --content-dir ${SILENTORB_CI_WORKSPACE}/content \
-        --db-path ${SILENTORB_CI_WORKSPACE}/data/tome.sqlite \
-        --out-dir ${SILENTORB_CI_WORKSPACE}/dist \
-        --public-dir ${SILENTORB_CI_WORKSPACE}/public \
-        ${web_base_args[*]}
-    "
 }
 
 case "${1:-}" in
@@ -108,18 +24,49 @@ case "${1:-}" in
     usage
     exit 0
     ;;
-  --run-only)
-    require_docker
-    run_build
-    ;;
-  "")
-    require_docker
-    build_image
-    run_build
-    ;;
+  "") ;;
   *)
     echo "Unknown option: $1" >&2
     usage >&2
     exit 1
     ;;
 esac
+
+if ! command -v docker >/dev/null 2>&1; then
+  echo "docker not found on PATH." >&2
+  exit 1
+fi
+
+pinned="$(sed -n 's/^FROM[[:space:]]\{1,\}\([^[:space:]]*\).*/\1/p' "${ROOT}/Dockerfile" | head -n 1)"
+image="${TOME_IMAGE:-${pinned}}"
+if [[ -z "${image}" ]]; then
+  echo "No FROM line in ${ROOT}/Dockerfile and TOME_IMAGE is unset." >&2
+  exit 1
+fi
+if [[ -z "${TOME_IMAGE:-}" ]]; then
+  docker pull --quiet "${image}" >/dev/null
+fi
+
+base_args=()
+if [[ -n "${TOME_WEB_BASE:-}" ]]; then
+  base_args=(--base "${TOME_WEB_BASE}")
+fi
+
+# The image runs as its own user (it writes generated files under /opt/tome), which
+# need not match the caller's uid (GitHub runners are 1001), so open up the outputs.
+mkdir -p "${ROOT}/dist" "${ROOT}/data"
+chmod a+rwx "${ROOT}/dist" "${ROOT}/data"
+echo "Building static site in ${image} (pin: ${pinned})"
+
+docker run --rm --network none \
+  -v "${ROOT}:/site:ro" \
+  -v "${ROOT}/dist:/site/dist" \
+  -v "${ROOT}/data:/site/data" \
+  "${image}" \
+  web:build \
+  --repo /site \
+  --content-dir /site/content \
+  --db-path /site/data/tome.sqlite \
+  --out-dir /site/dist \
+  --public-dir /site/public \
+  "${base_args[@]}"
